@@ -1,0 +1,18 @@
+# Local Python & Node environments
+_GITHUB_UPLOAD_ONLY/
+engine/.venv/
+__pycache__/
+*.pyc
+cloudflare-app/node_modules/
+cloudflare-app/.wrangler/
+cloudflare-app/.dev.vars
+.env
+
+# Large regenerable local audio / temporary QA frames
+assets/bgm/*.wav
+episodes/*/audio_segments/
+episodes/*/qa_frames/
+episodes/*/voiceover.wav
+episodes/*/assets/*.png
+# Keep source .svg and .jpg illustrations, plus final episode.json & script.md
+!assets/logo/*.png
