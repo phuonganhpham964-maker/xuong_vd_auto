@@ -1,0 +1,91 @@
+name: Render Short Video & Upload to Cloudflare R2
+
+on:
+  workflow_dispatch:
+    inputs:
+      episode_id:
+        description: "Episode folder ID inside episodes/ (e.g. ep01_pain_of_paying)"
+        required: false
+        default: "ep01_pain_of_paying"
+        type: string
+      episode_json_b64:
+        description: "Optional Base64-encoded custom episode.json payload sent from Cloudflare Web App"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  render-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "engine/requirements.txt"
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
+      - name: Install Python dependencies
+        run: pip install -r engine/requirements.txt
+
+      - name: Render 1080x1920 Short Video
+        id: render
+        env:
+          INPUT_EPISODE_ID: ${{ github.event.inputs.episode_id }}
+          INPUT_EPISODE_JSON_B64: ${{ github.event.inputs.episode_json_b64 }}
+        run: |
+          python - <<'PY'
+          import base64, json, os, subprocess, tempfile
+
+          b64 = os.environ.get("INPUT_EPISODE_JSON_B64", "").strip()
+          ep_id = os.environ.get("INPUT_EPISODE_ID", "").strip() or "ep01_pain_of_paying"
+
+          if b64:
+              raw = base64.b64decode(b64).decode("utf-8")
+              spec = json.loads(raw)
+              ep_id = spec["id"]
+              with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+                  tf.write(json.dumps(spec, ensure_ascii=False, indent=2))
+                  tmp_path = tf.name
+              subprocess.run(["python", "engine/render_episode.py", "--episode-json", tmp_path], check=True)
+          else:
+              subprocess.run(["python", "engine/render_episode.py", "--episode", ep_id], check=True)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"episode_id={ep_id}\n")
+          PY
+
+      - name: Upload rendered MP4 & catalog to Cloudflare R2
+        env:
+          EPISODE_ID: ${{ steps.render.outputs.episode_id }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+        run: |
+          if [ -n "$R2_ACCOUNT_ID" ] && [ -n "$R2_ACCESS_KEY_ID" ] && [ -n "$R2_SECRET_ACCESS_KEY" ] && [ -n "$R2_BUCKET_NAME" ]; then
+            python engine/upload_to_r2.py --episode "$EPISODE_ID"
+          else
+            echo "WARNING: R2 secrets not configured yet. Skipping R2 upload (MP4 still saved as GitHub Artifact)."
+          fi
+
+      - name: Upload MP4 backup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-${{ steps.render.outputs.episode_id }}
+          path: |
+            episodes/${{ steps.render.outputs.episode_id }}/*.mp4
+            episodes/${{ steps.render.outputs.episode_id }}/thumbnail.png
+            episodes/${{ steps.render.outputs.episode_id }}/subtitles_vi.srt
+            episodes/${{ steps.render.outputs.episode_id }}/metadata.json
+          retention-days: 30
